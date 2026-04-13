@@ -1,0 +1,275 @@
+Addition of columns according to Reuven's request.
+Author: Issa B. Zananiri 13/4/2026 - Falcon Development Ltd.
+Please note that this is in addition to readme.txt of version 1 of this survey.
+Result File: THS_Haifa_Raw_V2.xlsx
+###############################################################################
+OVERVIEW
+--------
+THS_Haifa_Raw_V2.xlsx is derived from THS_Haifa_Raw_V1.xlsx.
+All original sheets and columns are preserved unchanged.
+Nine new columns have been added to the sheets: activities1 and activities2.
+No other sheets were modified.
+
+
+================================================================================
+SOURCE FILE
+================================================================================
+Input:  THS_Haifa_Raw_V1.xlsx
+Output: THS_Haifa_Raw_V2.xlsx
+Script: add_columns_final.py
+
+
+================================================================================
+SHEETS MODIFIED
+================================================================================
+  - activities1  (9 new columns appended)
+  - activities2  (9 new columns appended)
+
+SHEETS UNCHANGED
+  - hh
+  - person
+  - tripsday1
+  - tripsday2
+  - person_with_chains_withLocation
+  - tours_by_day
+
+
+================================================================================
+NEW COLUMNS — ACTIVITY LEVEL
+(One value per activity row)
+================================================================================
+
+--------------------------------------------------------------------------------
+1. Activity_duration
+--------------------------------------------------------------------------------
+What:
+  Duration of the activity itself, excluding any travel time before or after.
+
+Formula:
+  Activity_duration = END_MIN - START_MIN
+
+Notes:
+  Values are in minutes.
+
+--------------------------------------------------------------------------------
+2. Tour_Act_Seq
+--------------------------------------------------------------------------------
+What:
+  The sequential position of an activity within its tour, per person-day.
+
+Rules:
+  - If TOUR_ID = 0 (activity not part of any tour)  →  0
+  - First activity in a tour                         →  1
+  - Second activity in same tour                     →  2
+  - ... and so on, resetting for each new tour.
+
+--------------------------------------------------------------------------------
+3. Activity_time_diff_from_11  (also referred to as MAMTD)
+--------------------------------------------------------------------------------
+What:
+  How far the midpoint of an activity is from 11:00 am.
+  Activities closer to 11:00 am score lower (considered more typical for
+  mandatory scheduling).
+
+Formula:
+  Activity_time_diff_from_11 = ABS( (START_MIN + END_MIN) / 2 - 480 )
+
+Notes:
+  The survey day starts at 3:00 am = minute 0.
+  11:00 am = 480 minutes after 3:00 am.
+  Values are in minutes.
+
+--------------------------------------------------------------------------------
+4. Mandatory_and_separate
+--------------------------------------------------------------------------------
+What:
+  A counter of distinct mandatory stops visited per person-day.
+  Avoids double-counting when a person returns to the same location
+  within the same tour.
+
+Applies to:
+  ACT_CLASS ∈ {W, WR, E} only.
+  Non-mandatory activities (H, D, M, A, etc.) receive NaN.
+
+Purpose grouping rule:
+  W and WR are treated as the same purpose.
+  (Internally normalised: WR → W before grouping.)
+
+Same-group rule:
+  If an activity shares the same normalised purpose AND the same LOC (TAZ)
+  AND the same TOUR_ID on the same person-day as an already-counted stop,
+  it is assigned the same Mandatory_and_separate number (not a new count).
+
+Increment rule:
+  Any mandatory activity that does not match an existing group
+  increments the counter by 1 within that person-day.
+
+Location method:
+  Same location is determined by the LOC column (TAZ-based).
+
+--------------------------------------------------------------------------------
+5. TOOH  (Tour Out Of Home)
+--------------------------------------------------------------------------------
+What:
+  Total time the person is away from home for a given tour — from the
+  moment they leave home until they return.
+  Defined at tour level but stored at activity level (same value repeated
+  for every activity row belonging to that tour).
+
+Formula:
+  TOOH = NEXT_START of the last activity in the tour
+         - END_MIN of the home activity immediately before the tour started
+
+Special case:
+  If the tour begins away from home (no home activity precedes it on that
+  day), the reference departure time is the first activity's START_MIN.
+
+Notes:
+  Activities with TOUR_ID = 0 receive NaN.
+  Values are in minutes.
+  The existing tours_by_day sheet has no TOUR_ID column (it is day-level,
+  not tour-level), so TOOH is stored in the activity sheets only.
+
+--------------------------------------------------------------------------------
+6. Mandatory_and_sufficient_calc_duration
+--------------------------------------------------------------------------------
+What:
+  Flags mandatory activities that are long enough — individually or as a
+  group — to qualify as the main purpose of the day.
+  The sufficiency threshold is 180 minutes per Mandatory_and_separate group.
+
+Applies to:
+  ACT_CLASS ∈ {W, WR, E} only. All other rows receive NaN.
+
+Pure day (all mandatory activities belong to the same class —
+either all W/WR or all E):
+  Sum Activity_duration for each Mandatory_and_separate group.
+  If group total > 180 min  →  fill Mandatory_and_sufficient_calc_duration
+                                = Activity_duration for those rows.
+  If group total ≤ 180 min  →  NaN.
+
+Mixed day (both W/WR and E present in the same person-day):
+  Apply a 2.0 factor to the dominant class (determined by employment status,
+  see factor rules below) before summing.
+  If weighted group total > 180 min  →  fill as above.
+  If weighted group total ≤ 180 min  →  NaN.
+
+Factor rules (mixed day only):
+  Student condition:
+    (education = 'yes' AND Age < 24)  OR  (Age < 16)
+    → E activities receive factor 2.0
+
+  Employed condition (takes lower priority than student when conflicting):
+    employment ∈ {full, part}  AND  person is NOT a student
+    → W and WR activities receive factor 2.0
+
+  All other employment statuses (retired, care, unemployed, army, service,
+  unknown, unemployed_not):
+    → No factor applied (factor = 1.0)
+
+  Working student edge case (education='yes', employment='full'/'part'):
+    If Age < 24  →  student rule applies  (E gets 2.0)
+    If Age ≥ 24  →  employed rule applies (W/WR gets 2.0)
+
+  Note: This edge case rule is not explicitly defined in the original
+  specification. The age-24 threshold was adopted as a practical default
+  and may be revised based on results.
+
+--------------------------------------------------------------------------------
+7. Mand_Act_Score
+--------------------------------------------------------------------------------
+What:
+  A score used to rank mandatory activities and identify the most important
+  one on the day. Only calculated for activities that have a non-NaN value
+  in Mandatory_and_sufficient_calc_duration.
+
+Formula:
+  Mand_Act_Score = 1.5 × Activity_duration × (factor if applicable)
+                   + TOOH
+                   - 0.2 × Activity_time_diff_from_11
+
+Factor:
+  The same 2.0 factor and the same rules as in column 6 apply here.
+  (Student → E ×2.0; Employed → W/WR ×2.0; else ×1.0.)
+
+Interpretation:
+  Longer activities score higher.
+  Activities with longer time away from home (TOOH) score higher.
+  Activities closer to 11:00 am score higher (lower MAMTD penalty).
+
+
+================================================================================
+NEW COLUMNS — PERSON-DAY LEVEL
+(One value per person-day, repeated on every activity row of that person-day)
+================================================================================
+
+--------------------------------------------------------------------------------
+8. Mandatory_and_sufficient
+--------------------------------------------------------------------------------
+What:
+  Count of distinct mandatory stops on the day that were long enough
+  (i.e. had a Mandatory_and_sufficient_calc_duration value).
+  No double-counting: same-location stops are already merged in column 4.
+
+Formula:
+  Count of unique Mandatory_and_separate numbers that have at least one
+  non-NaN Mandatory_and_sufficient_calc_duration value, per person-day.
+
+Notes:
+  Value is 0 if no mandatory activity was sufficiently long.
+
+--------------------------------------------------------------------------------
+9. Person_main_daily_purpose
+--------------------------------------------------------------------------------
+What:
+  A single label for the dominant purpose of the person's day.
+
+Valid values:  W, WR, E, M, D, A
+  (WR is retained as-is rather than collapsed to W, to preserve detail.)
+
+Three-tier logic applied in order:
+
+  Tier 1 — if Mandatory_and_sufficient > 0:
+    Use the ACT_CLASS of the activity with the highest Mand_Act_Score.
+
+  Tier 2 — else if all non-home activities are discretionary:
+    Assign D.
+
+  Tier 3 — else (mandatory activities exist but none were sufficient):
+    Apply 1.5 factor to W/WR and E total durations.
+    Pick the class with the longest weighted total duration among W, E, M, A.
+    Weights: W and WR combined ×1.5 | E ×1.5 | M ×1.0 | A ×1.0
+    If all durations are zero → assign D.
+
+
+================================================================================
+DEPENDENCIES
+================================================================================
+Python packages required:
+  pandas
+  openpyxl
+  numpy
+
+Install with:
+  pip install pandas openpyxl numpy
+
+
+================================================================================
+NOTES & KNOWN ASSUMPTIONS
+================================================================================
+1. LOC column (TAZ) is used for same-location determination.
+   A lat/lon distance-based method was considered but TAZ was adopted as
+   simpler and sufficient given the low frequency of ambiguous cases.
+
+2. W and WR are treated as the same purpose throughout all calculations.
+
+3. The working-student edge case (employed + education='yes') is resolved
+   by age: under 24 → student rule; 24 and over → employment rule.
+   This rule is a practical default not specified in the original document.
+
+4. Person_main_daily_purpose retains WR as a valid output value.
+   Future consolidation to W can be applied downstream if needed.
+
+================================================================================
+END OF DOCUMENT
+================================================================================
